@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>3D Tag: Touch & Mouse made by connor</title>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.140.0/build/three.min.js"></script>
+  <script src="https://cdn.pubnub.com/sdk/javascript/pubnub.7.6.2.min.js"></script>
+  <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+  <style>
+    html,body { height:100%; margin:0; background:#111; overflow:hidden; }
+    #info { position:absolute; top:8px; left:16px; right:16px; color:#fff; font-family:sans-serif; z-index:5; font-size:1.07em; text-align:center; }
+    canvas { display:block; touch-action:none; }
+    #touchUI {position:fixed;left:0;bottom:0;width:100vw;z-index:20;pointer-events:none;}
+    .btnc {pointer-events:auto;touch-action:none;display:inline-block;width:36vw;height:36vw;max-width:140px;max-height:140px;border-radius:50%;background:#224a8ed1;margin:2vw;opacity:0.86;vertical-align:bottom;}
+    .btnc:active {opacity:1;}
+    #urow{position:fixed;right:1vw;bottom:40vw;padding:0;z-index:25;}
+    .btnarr{pointer-events:auto;touch-action:none;background:#27f8acdd;border:none;border-radius:60px;width:75px;height:75px;font-size:2em;font-weight:bold;color:#233;box-shadow:0 2px 9px #0536; margin:9px;} 
+    .btnarr:active{background:#18b77e;}
+  </style>
+</head>
+<body>
+<div id="info">Move: WASD/Arrows or onscreen buttons. Mouse/touch drag to rotate camera. Blue cube w/ "IT" is tagger!</div>
+<div id="touchUI">
+  <button class="btnc" id="upBtn"></button>
+  <div style="height:0;width:100vw;"></div>
+  <button class="btnc" id="leftBtn"></button>
+  <button class="btnc" id="downBtn"></button>
+  <button class="btnc" id="rightBtn"></button>
+</div>
+<div id="urow" style="display:none">
+  <button class="btnarr" id="upB">▲</button>
+    
+<button class="btnarr" id="leftB">◄</button>
+  <button class="btnarr" id="downB">▼</button>
+  <button class="btnarr" id="rightB">►</button>
+</div>
+<script>
+const pubnub = new PubNub({
+  publishKey: 'pub-c-8d5cec96-c250-4170-80b2-7be45186ec29',
+  subscribeKey: 'sub-c-c6afe2b7-df0b-4815-ab83-2eec5b4a4d34',
+  uuid: 'player_' + Math.floor(Math.random()*1000000)
+});
+const channel = 'tag-3d-bluetagger-mob';
+const COLORS = ['red','green','yellow','orange','purple','magenta','teal'];
+let isIt = false, myColor = COLORS[Math.floor(Math.random()*COLORS.length)];
+let myPos = { x: 0, z: 0 };
+let players = {}, itUUID = null;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#101728');
+const camera = new THREE.PerspectiveCamera(65, window.innerWidth/window.innerHeight, 0.1, 500);
+let camYaw = 0, camPitch = 0;
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+scene.add(new THREE.AmbientLight(0xb0b0c0,0.75));
+const light = new THREE.DirectionalLight(0xffffff,1.2); light.position.set(8,22,8); scene.add(light);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), new THREE.MeshPhongMaterial({color:'#28396d'}));
+ground.rotation.x = -Math.PI/2; ground.position.y=-0.7; scene.add(ground);
+const playerMeshes = {}, labelMeshes = {};
+const tagMat = new THREE.MeshPhongMaterial({color:'#2e8aff'}); // bright blue
+let move = {up:false,down:false,left:false,right:false};
+// WASD/arrow keys
+window.addEventListener('keydown',e=>{
+  if(['w','W','ArrowUp'].includes(e.key)) move.up=true;
+  if(['s','S','ArrowDown'].includes(e.key)) move.down=true;
+  if(['a','A','ArrowLeft'].includes(e.key)) move.left=true;
+  if(['d','D','ArrowRight'].includes(e.key)) move.right=true;
+});
+window.addEventListener('keyup',e=>{
+  if(['w','W','ArrowUp'].includes(e.key)) move.up=false;
+  if(['s','S','ArrowDown'].includes(e.key)) move.down=false;
+  if(['a','A','ArrowLeft'].includes(e.key)) move.left=false;
+  if(['d','D','ArrowRight'].includes(e.key)) move.right=false;
+});
+// Touch: onscreen controls
+['upBtn','downBtn','leftBtn','rightBtn','upB','downB','leftB','rightB'].forEach(id=>{
+  let dir = id.toLowerCase();
+  let btn=document.getElementById(id);
+  if(!btn) return;
+  btn.ontouchstart = btn.onmousedown = e => { e.preventDefault();
+    if(dir.includes('up')) move.up=true;
+    if(dir.includes('down')) move.down=true;
+    if(dir.includes('left')) move.left=true;
+    if(dir.includes('right')) move.right=true;
+  };
+  btn.ontouchend = btn.onmouseup = e => { e.preventDefault();
+    if(dir.includes('up')) move.up=false;
+    if(dir.includes('down')) move.down=false;
+    if(dir.includes('left')) move.left=false;
+    if(dir.includes('right')) move.right=false;
+  };
+});
+// Mouse/touch drag look
+let dragging=false, lastX=0,lastY=0;
+function dragHandler(sx,sy,ex,ey) {
+  camYaw -= (ex-sx)*0.012;
+  camPitch -= (ey-sy)*0.011;
+  camPitch = Math.max(-Math.PI/2+0.12, Math.min(Math.PI/2-0.09, camPitch));
+}
+// Mouse
+renderer.domElement.addEventListener('mousedown',e=>{ dragging=true; lastX=e.clientX; lastY=e.clientY; });
+document.addEventListener('mouseup',()=>dragging=false);
+document.addEventListener('mousemove',e=>{
+  if(dragging) { dragHandler(lastX,lastY,e.clientX,e.clientY);lastX=e.clientX;lastY=e.clientY; }
+});
+// Touch
+renderer.domElement.addEventListener('touchstart',e=>{
+  if(e.touches.length==1) { dragging=true; lastX=e.touches[0].clientX; lastY=e.touches[0].clientY; }
+});
+renderer.domElement.addEventListener('touchmove',e=>{
+  if(dragging && e.touches.length==1) { dragHandler(lastX,lastY,e.touches[0].clientX,e.touches[0].clientY);lastX=e.touches[0].clientX;lastY=e.touches[0].clientY; }
+});
+renderer.domElement.addEventListener('touchend',()=>dragging=false);
+function broadcast() {
+  pubnub.publish({channel, message: { uuid:pubnub.getUUID(), x:myPos.x, z:myPos.z, color:myColor, isIt }});
+}
+function animate() {
+  const speed = 0.17;
+  const cosYaw = Math.cos(camYaw), sinYaw = Math.sin(camYaw);
+  let dx=0, dz=0;
+  if(move.up)    { dx += sinYaw*speed; dz += -cosYaw*speed; }
+  if(move.down)  { dx -= sinYaw*speed; dz += cosYaw*speed; }
+  if(move.left)  { dx += cosYaw*speed; dz += sinYaw*speed; }
+  if(move.right) { dx -= cosYaw*speed; dz -= sinYaw*speed; }
+  myPos.x += dx; myPos.z += dz;
+  // Camera moves and looks
+  const camDist = 15;
+  camera.position.x = myPos.x - Math.sin(camYaw)*camDist;
+  camera.position.y = 9 + 3*Math.sin(camPitch);
+  camera.position.z = myPos.z + Math.cos(camYaw)*camDist;
+  camera.lookAt(myPos.x, 1.1, myPos.z);
+  broadcast();
+  renderer.render(scene,camera);
+  requestAnimationFrame(animate);
+}
+function syncPlayers() {
+  for(const [uuid, data] of Object.entries(players)) {
+    if(!playerMeshes[uuid]) {
+      let mat = (uuid===itUUID?tagMat: new THREE.MeshPhongMaterial({color:data.color}));
+      let mesh = new THREE.Mesh(new THREE.BoxGeometry(1.5,1.5,1.5), mat);
+      playerMeshes[uuid]=mesh; scene.add(mesh);
+      // Floating label
+      if(!labelMeshes[uuid]) { let label = makeTextLabel("IT", uuid===itUUID? '#2e8aff':'#fff0');label.position.set(data.x,2.7,data.z);scene.add(label); labelMeshes[uuid]=label; }
+    }
+    let mesh = playerMeshes[uuid];
+    mesh.material.color.set(uuid===itUUID? '#2e8aff':data.color);
+    mesh.position.set(data.x,0.9,data.z);
+    let label = labelMeshes[uuid];
+    if(label) { label.visible = (uuid===itUUID);label.position.set(data.x,2.7,data.z); }
+  }
+  for(let uuid in playerMeshes) if(!players[uuid]){ scene.remove(playerMeshes[uuid]); scene.remove(labelMeshes[uuid]); delete playerMeshes[uuid]; delete labelMeshes[uuid]; }
+}
+function makeTextLabel(t, color) {
+  let canvas = document.createElement('canvas'); canvas.width=128; canvas.height=32;
+  let ctx=canvas.getContext('2d');
+  ctx.font='bold 28px sans-serif'; ctx.textAlign='center'; ctx.fillStyle=color; ctx.fillText(t,64,26);
+  let tex = new THREE.Texture(canvas); tex.needsUpdate=true;
+  let spr = new THREE.Sprite(new THREE.SpriteMaterial({map:tex, transparent:true}));
+  spr.scale.set(2.8,0.7,1); return spr;
+}
+function checkTag() {
+  if(isIt) { for(const [uuid,p] of Object.entries(players)){
+    if(uuid===pubnub.getUUID()||p.isIt) continue;
+    let dx=p.x-myPos.x, dz=p.z-myPos.z;
+    if(Math.sqrt(dx*dx+dz*dz)<2.2) {
+      isIt=false;
+      pubnub.publish({channel,message:{uuid,tag:true}});
+    } } }
+}
+setInterval(checkTag,70);
+setInterval(syncPlayers,120);
+pubnub.subscribe({channels:[channel]});
+pubnub.addListener({ message:function(ev){
+  if(ev.message.tag && ev.message.uuid===pubnub.getUUID()) {
+    isIt = true; itUUID = pubnub.getUUID(); myColor='#2e8aff';
+  } else {
+    const {uuid,x,z,color,isIt:itStatus} = ev.message;
+    if(uuid) players[uuid]={x,z,color:color||'#7dac',isIt:!!itStatus}; if(itStatus){ itUUID = uuid; }
+    if(typeof itStatus==='boolean') players[uuid].isIt = itStatus;
+  } } });
+setTimeout(()=>{if(Object.values(players).every(p=>!p.isIt)){ isIt=true; itUUID=pubnub.getUUID(); myColor='#2e8aff'; broadcast(); }},900);
+setInterval(()=>{broadcast();},370);
+setTimeout(broadcast,150);
+animate();
+// Resize canvas on orientation change
+window.addEventListener('resize',()=>{renderer.setSize(window.innerWidth, window.innerHeight);camera.aspect=window.innerWidth/window.innerHeight;camera.updateProjectionMatrix();});
+</script>
+</body>
+</html>
+
+it is always blue made by connor
